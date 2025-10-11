@@ -1,9 +1,10 @@
-import zipfiimport zipfile
+import zipfile
 import base64
 import os
 import tkinter as tk
 from tkinter import scrolledtext
 import argparse
+from collections import deque
 
 class VFSNode:
     def __init__(self, name, is_file=False, content=None):
@@ -14,6 +15,7 @@ class VFSNode:
         self.parent = None
 
     def add_child(self, child):
+        """Добавление дочернего узла"""
         if not self.is_file:
             child.parent = self
             self.children[child.name] = child
@@ -22,52 +24,45 @@ class VirtualFileSystem:
     def __init__(self):
         self.root = VFSNode("", is_file=False)
         self.current_dir = self.root
-
-    def load_from_zip(self, zip_path):
-        try:
-            with zipfile.ZipFile(zip_path, 'r') as zip_file:
-                for file_info in zip_file.filelist:
-                    if not file_info.is_dir():
-                        self._create_path(file_info.filename, zip_file)
-            return True
-        except:
-            return False
-
-    def _create_path(self, path, zip_file):
-        parts = [p for p in path.split('/') if p]
-        current = self.root
-
-        for part in parts[:-1]:
-            if part not in current.children:
-                current.add_child(VFSNode(part, is_file=False))
-            current = current.children[part]
-
-        if parts:
-            content = zip_file.read(path)
-            if content.startswith(b'base64:'):
-                content = base64.b64decode(content[7:])
-            current.add_child(VFSNode(parts[-1], is_file=True, content=content))
+        self.create_default_vfs()
 
     def create_default_vfs(self):
+        """Создает простую тестовую VFS"""
         home = VFSNode("home", is_file=False)
         user = VFSNode("user", is_file=False)
         docs = VFSNode("documents", is_file=False)
 
+        # Файлы для тестирования head/tail
+        multiline_content = """Line 1: First line
+Line 2: Second line  
+Line 3: Third line
+Line 4: Fourth line
+Line 5: Fifth line
+Line 6: Sixth line
+Line 7: Seventh line
+Line 8: Eighth line
+Line 9: Ninth line
+Line 10: Tenth line""".encode('utf-8')
+
         self.root.add_child(home)
         home.add_child(user)
         user.add_child(docs)
-        docs.add_child(VFSNode("readme.txt", is_file=True, content=b"Default VFS"))
+
+        docs.add_child(VFSNode("multiline.txt", is_file=True, content=multiline_content))
+        docs.add_child(VFSNode("short.txt", is_file=True, content=b"Single line file"))
+        user.add_child(VFSNode("config.conf", is_file=True, content=b"host=localhost\nport=8080"))
 
     def list_directory(self, path=None):
+        """ls - список содержимого"""
         target = self._resolve_path(path) if path else self.current_dir
         if target and not target.is_file:
-            items = []
-            for name, node in target.children.items():
-                items.append(name + ('/' if not node.is_file else ''))
+            items = [name + '/' for name, node in target.children.items() if not node.is_file]
+            items += [name for name, node in target.children.items() if node.is_file]
             return sorted(items)
         return None
 
     def change_directory(self, path):
+        """cd - смена директории"""
         if path == "/":
             self.current_dir = self.root
             return True
@@ -84,6 +79,7 @@ class VirtualFileSystem:
         return False
 
     def get_current_path(self):
+        """pwd - текущий путь"""
         path = []
         current = self.current_dir
         while current and current.name:
@@ -91,16 +87,18 @@ class VirtualFileSystem:
             current = current.parent
         return '/' + '/'.join(reversed(path)) if path else '/'
 
-    def read_file(self, path):
+    def read_file_lines(self, path):
+        """Чтение файла как списка строк"""
         target = self._resolve_path(path)
         if target and target.is_file and target.content:
             try:
-                return target.content.decode('utf-8')
+                return target.content.decode('utf-8').splitlines()
             except:
                 return None
         return None
 
     def _resolve_path(self, path):
+        """Разрешение пути"""
         if not path:
             return self.current_dir
 
@@ -110,7 +108,8 @@ class VirtualFileSystem:
         else:
             current = self.current_dir
 
-        for part in [p for p in path.split('/') if p]:
+        parts = [p for p in path.split('/') if p]
+        for part in parts:
             if part == "..":
                 if current.parent:
                     current = current.parent
@@ -126,24 +125,14 @@ class VFSEmulator:
         self.root.title("VFS Emulator")
 
         self.vfs = VirtualFileSystem()
-        self.vfs_path = None
-        self.startup_script = None
+        self.command_history = deque(maxlen=50)
+        self.history_index = -1
 
-        self.parse_arguments()
         self.create_widgets()
-        self.load_vfs()
-        self.execute_startup_script()
-
-    def parse_arguments(self):
-        parser = argparse.ArgumentParser()
-        parser.add_argument('--vfs', type=str)
-        parser.add_argument('--script', type=str)
-
-        args, _ = parser.parse_known_args()
-        self.vfs_path = args.vfs
-        self.startup_script = args.script
+        self.print_output("VFS Emulator ready. Type 'help' for commands.")
 
     def create_widgets(self):
+        """Создание GUI"""
         self.output = scrolledtext.ScrolledText(self.root, width=80, height=20)
         self.output.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
         self.output.config(state=tk.DISABLED)
@@ -151,58 +140,58 @@ class VFSEmulator:
         input_frame = tk.Frame(self.root)
         input_frame.pack(fill=tk.X, padx=10, pady=5)
 
-        self.path_label = tk.Label(input_frame, text="/")
+        self.path_label = tk.Label(input_frame, text="/", font=("Arial", 10, "bold"))
         self.path_label.pack(side=tk.LEFT)
 
         self.entry = tk.Entry(input_frame, width=60)
         self.entry.pack(side=tk.LEFT, padx=5, fill=tk.X, expand=True)
         self.entry.focus()
+
         self.entry.bind("<Return>", self.execute_command)
-
-    def load_vfs(self):
-        if self.vfs_path and self.vfs_path.endswith('.zip'):
-            if self.vfs.load_from_zip(self.vfs_path):
-                self.print_output(f"VFS loaded: {self.vfs_path}")
-            else:
-                self.vfs.create_default_vfs()
-                self.print_output("Default VFS loaded")
-        else:
-            self.vfs.create_default_vfs()
-            self.print_output("Default VFS loaded")
-
-    def execute_startup_script(self):
-        if not self.startup_script or not os.path.exists(self.startup_script):
-            return
-
-        try:
-            with open(self.startup_script, 'r') as f:
-                for line in f:
-                    line = line.strip()
-                    if line and not line.startswith('#'):
-                        self.print_output(f"$ {line}")
-                        self.process_command(line)
-        except Exception as e:
-            self.print_output(f"Script error: {e}")
+        self.entry.bind("<Up>", self.history_previous)
+        self.entry.bind("<Down>", self.history_next)
 
     def print_output(self, text):
+        """Вывод текста"""
         self.output.config(state=tk.NORMAL)
         self.output.insert(tk.END, text + "\n")
         self.output.config(state=tk.DISABLED)
         self.output.see(tk.END)
 
     def update_path_label(self):
+        """Обновление отображения пути"""
         self.path_label.config(text=self.vfs.get_current_path() + " $")
 
     def execute_command(self, event=None):
+        """Обработка команды"""
         cmd = self.entry.get().strip()
         self.entry.delete(0, tk.END)
 
         if cmd:
+            self.command_history.appendleft(cmd)
+            self.history_index = -1
             self.print_output(f"$ {cmd}")
             self.process_command(cmd)
             self.update_path_label()
 
+    def history_previous(self, event=None):
+        """История: предыдущая команда"""
+        if self.command_history and self.history_index < len(self.command_history) - 1:
+            self.history_index += 1
+            self.entry.delete(0, tk.END)
+            self.entry.insert(0, self.command_history[self.history_index])
+        return "break"
+
+    def history_next(self, event=None):
+        """История: следующая команда"""
+        if self.command_history and self.history_index > 0:
+            self.history_index -= 1
+            self.entry.delete(0, tk.END)
+            self.entry.insert(0, self.command_history[self.history_index])
+        return "break"
+
     def process_command(self, command_line):
+        """Обработка всех команд"""
         parts = command_line.strip().split()
         if not parts:
             return
@@ -212,12 +201,15 @@ class VFSEmulator:
         try:
             if cmd == "ls":
                 items = self.vfs.list_directory(args[0] if args else None)
-                self.print_output("\n".join(items) if items else "Not found")
+                if items is not None:
+                    self.print_output("\n".join(items))
+                else:
+                    self.print_output("ls: directory not found")
 
             elif cmd == "cd":
                 path = args[0] if args else "/"
                 if self.vfs.change_directory(path):
-                    self.print_output(self.vfs.get_current_path())
+                    self.print_output(f"Changed to: {self.vfs.get_current_path()}")
                 else:
                     self.print_output(f"cd: {path}: No such directory")
 
@@ -226,10 +218,25 @@ class VFSEmulator:
 
             elif cmd == "cat":
                 if args:
-                    content = self.vfs.read_file(args[0])
-                    self.print_output(content if content else "File not found")
+                    lines = self.vfs.read_file_lines(args[0])
+                    if lines:
+                        self.print_output("\n".join(lines))
+                    else:
+                        self.print_output(f"cat: {args[0]}: No such file")
                 else:
                     self.print_output("cat: missing filename")
+
+            elif cmd == "head":
+                self._head_command(args)
+
+            elif cmd == "tail":
+                self._tail_command(args)
+
+            elif cmd == "history":
+                self._history_command(args)
+
+            elif cmd == "help":
+                self.print_output("Available commands: ls, cd, pwd, cat, head, tail, history, exit")
 
             elif cmd == "exit":
                 self.root.quit()
@@ -240,42 +247,119 @@ class VFSEmulator:
         except Exception as e:
             self.print_output(f"Error: {e}")
 
-def create_test_vfs():
-    """Создает тестовые VFS архивы"""
-    # Минимальная VFS
-    with zipfile.ZipFile('minimal.zip', 'w') as zipf:
-        zipf.writestr('file.txt', 'base64:' + base64.b64encode(b'Minimal').decode())
+    def _head_command(self, args):
+        """head - первые строки файла"""
+        if not args:
+            self.print_output("head: missing filename")
+            return
 
-    # VFS с несколькими файлами
-    with zipfile.ZipFile('multi.zip', 'w') as zipf:
-        zipf.writestr('file1.txt', 'base64:' + base64.b64encode(b'File 1').decode())
-        zipf.writestr('file2.txt', 'base64:' + base64.b64encode(b'File 2').decode())
-        zipf.writestr('dir/file3.txt', 'base64:' + base64.b64encode(b'File 3').decode())
+        n = 10
+        filename = args[0]
 
-    # VFS с 3+ уровнями
-    with zipfile.ZipFile('deep.zip', 'w') as zipf:
-        zipf.writestr('a/b/c/file.txt', 'base64:' + base64.b64encode(b'Deep file').decode())
+        # Обработка head -n 5 filename
+        if len(args) >= 3 and args[0] == '-n':
+            try:
+                n = int(args[1])
+                filename = args[2]
+            except:
+                self.print_output("head: invalid number")
+                return
 
-def create_test_scripts():
-    """Создает тестовые скрипты"""
-    scripts = {
-        "test_vfs.sh": """ls
-cd dir
-ls
-cat file3.txt
-cd /
+        lines = self.vfs.read_file_lines(filename)
+        if lines:
+            for line in lines[:n]:
+                self.print_output(line)
+        else:
+            self.print_output(f"head: {filename}: No such file")
+
+    def _tail_command(self, args):
+        """tail - последние строки файла"""
+        if not args:
+            self.print_output("tail: missing filename")
+            return
+
+        n = 10
+        filename = args[0]
+
+        # Обработка tail -n 5 filename
+        if len(args) >= 3 and args[0] == '-n':
+            try:
+                n = int(args[1])
+                filename = args[2]
+            except:
+                self.print_output("tail: invalid number")
+                return
+
+        lines = self.vfs.read_file_lines(filename)
+        if lines:
+            for line in lines[-n:]:
+                self.print_output(line)
+        else:
+            self.print_output(f"tail: {filename}: No such file")
+
+    def _history_command(self, args):
+        """history - история команд"""
+        n = len(self.command_history)
+        if args and args[0] == '-n' and len(args) > 1:
+            try:
+                n = min(int(args[1]), len(self.command_history))
+            except:
+                self.print_output("history: invalid number")
+                return
+
+        for i, cmd in enumerate(list(self.command_history)[:n]):
+            self.print_output(f"{i+1:4}  {cmd}")
+
+def create_test_script():
+    """Создает тестовый скрипт для Этапа 4"""
+    script = """#!/bin/bash
+echo "=== Testing Stage 4 Commands ==="
+
+echo "1. Basic navigation:"
 pwd
-"""
-    }
+ls
+cd home
+ls
+cd user/documents
+pwd
+ls
+cd ../..
+pwd
 
-    for filename, content in scripts.items():
-        with open(filename, 'w') as f:
-            f.write(content)
+echo "2. File operations:"
+cat multiline.txt
+cat short.txt
+
+echo "3. Head command:"
+head multiline.txt
+head -n 3 multiline.txt
+head short.txt
+
+echo "4. Tail command:"
+tail multiline.txt
+tail -n 3 multiline.txt
+tail short.txt
+
+echo "5. History command:"
+history
+ls
+pwd
+history -n 3
+
+echo "6. Error handling:"
+cd /invalid
+head missing.txt
+tail nofile.txt
+
+echo "=== Test completed ==="
+"""
+
+    with open('test_stage4.sh', 'w') as f:
+        f.write(script)
+    print("Test script created: test_stage4.sh")
 
 def main():
-    create_test_vfs()
-    create_test_scripts()
-
+    create_test_script()
     root = tk.Tk()
     app = VFSEmulator(root)
     root.mainloop()
